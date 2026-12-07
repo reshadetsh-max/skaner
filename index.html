@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Skaner</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
+  #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#111}
+  #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+  #flash.on{opacity:.8;transition:none}
+  .top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;display:flex;gap:8px;align-items:center;justify-content:space-between;background:linear-gradient(#000a,#0000)}
+  .chips{display:flex;gap:6px}
+  .chip,.ibtn{border:0;color:#fff;background:#0008;backdrop-filter:blur(6px);border-radius:20px;padding:9px 14px;font-size:14px}
+  .chip.sel{background:#fff;color:#000;font-weight:600}
+  .ibtn{width:42px;height:42px;padding:0;font-size:19px;display:grid;place-items:center}
+  .ibtn.sel{background:#ffd54a;color:#000}
+  .bottom{position:fixed;left:0;right:0;bottom:0;padding:16px 20px calc(env(safe-area-inset-bottom) + 18px);display:flex;align-items:center;justify-content:space-between;background:linear-gradient(#0000,#000c)}
+  .thumb{position:relative;width:62px;height:62px;border-radius:12px;border:2px solid #fff6;background:#222 center/cover;padding:0}
+  .thumb .n{position:absolute;top:-8px;right:-8px;min-width:24px;height:24px;border-radius:12px;background:#2f80ff;font-size:13px;font-weight:700;display:grid;place-items:center;padding:0 6px}
+  .thumb.empty{display:grid;place-items:center;color:#fff8;font-size:22px}
+  #shutter{width:78px;height:78px;border-radius:50%;border:5px solid #fff;background:#fff;box-shadow:inset 0 0 0 5px #000;padding:0;transition:transform .08s}
+  #shutter:active{transform:scale(.9)}
+  #shutter:disabled{opacity:.5}
+  .pdfbtn{width:62px;height:62px;border-radius:50%;border:0;background:#1fb26b;color:#fff;font-weight:700;font-size:14px;padding:0}
+  .pdfbtn:disabled{background:#333;color:#777}
+  #msg{position:fixed;left:16px;right:16px;top:50%;transform:translateY(-50%);text-align:center;display:none;background:#000b;padding:20px;border-radius:16px;line-height:1.5}
+  #msg button{margin-top:12px}
+  .btn{border:0;border-radius:12px;padding:12px 18px;font-size:15px;background:#2f80ff;color:#fff;font-weight:600}
+  .btn.g{background:#1fb26b}.btn.r{background:#c0392b}.btn.d{background:#333}
+  #toast{position:fixed;left:50%;bottom:130px;transform:translateX(-50%);background:#222;padding:10px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90%;text-align:center}
+  #toast.on{opacity:1}
+  /* idarəetmə paneli */
+  #mgr{position:fixed;inset:0;background:#111;display:none;flex-direction:column}
+  #mgr.on{display:flex}
+  #mgr header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;border-bottom:1px solid #2a2a2a}
+  #mgr header h2{flex:1;margin:0;font-size:17px}
+  #grid{flex:1;overflow:auto;padding:12px;display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-content:start}
+  .card{background:#1c1c1c;border-radius:12px;overflow:hidden}
+  .card .im{height:210px;background:#000 center/contain no-repeat}
+  .card .bar{display:flex;justify-content:space-between;align-items:center;padding:6px}
+  .card .bar span{font-size:13px;color:#aaa;padding:0 6px}
+  .card button{border:0;background:#2a2a2a;color:#fff;border-radius:8px;width:38px;height:38px;font-size:17px}
+  #mgr footer{display:flex;gap:8px;padding:12px 12px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid #2a2a2a}
+  #mgr footer .btn{flex:1;padding:13px 6px}
+  #big{position:fixed;inset:0;background:#000;display:none;z-index:5}
+  #big.on{display:block}
+  #big div{position:absolute;inset:0;background:center/contain no-repeat}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="flash"></div>
+
+<div class="top">
+  <div class="chips" id="chips">
+    <button class="chip sel" data-f="doc">Sənəd</button>
+    <button class="chip" data-f="color">Rəngli</button>
+    <button class="chip" data-f="bw">Q/A</button>
+  </div>
+  <div style="display:flex;gap:8px">
+    <button class="ibtn" id="torch" style="display:none" title="Fənər">&#9889;</button>
+    <button class="ibtn" id="gal" title="Qalereyadan əlavə et">&#128444;</button>
+  </div>
+</div>
+
+<div id="msg"></div>
+<div id="toast"></div>
+
+<div class="bottom">
+  <button class="thumb empty" id="thumb">0</button>
+  <button id="shutter" aria-label="Şəkil çək"></button>
+  <button class="pdfbtn" id="pdf" disabled>PDF</button>
+</div>
+
+<input type="file" id="file" accept="image/*" multiple hidden>
+<input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
+
+<div id="mgr">
+  <header>
+    <button class="btn d" id="back">&larr; Geri</button>
+    <h2 id="mt">Səhifələr</h2>
+  </header>
+  <div id="grid"></div>
+  <footer>
+    <button class="btn r" id="clear">Hamısını sil</button>
+    <button class="btn" id="share">Paylaş</button>
+    <button class="btn g" id="dl">PDF yüklə</button>
+  </footer>
+</div>
+<div id="big"><div></div></div>
+
+<script src="pdf.js"></script>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const MAX_SIDE = 2480;      // ~A4 @ 300dpi, fayl ölçüsünü məqbul saxlayır
+const JPEG_Q = 0.85;
+let pages = [];             // {id, blob, w, h}
+let filter = localStorage.getItem('filter') || 'doc';
+let stream = null, track = null, torchOn = false, busy = false;
+const urls = new Map();
+
+/* ---------- yaddaş (IndexedDB) – çəkilən kimi avtomatik saxlanır ---------- */
+const DB = new Promise((res, rej) => {
+  const r = indexedDB.open('skaner', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'id' });
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function persist() {
+  try {
+    const db = await DB;
+    await new Promise((res, rej) => {
+      const tx = db.transaction('pages', 'readwrite');
+      const st = tx.objectStore('pages');
+      st.clear();
+      pages.forEach((p, i) => st.put({ ...p, order: i }));
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+  } catch (e) { console.warn('persist', e); }
+}
+async function restore() {
+  try {
+    const db = await DB;
+    const all = await new Promise((res, rej) => {
+      const r = db.transaction('pages').objectStore('pages').getAll();
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    pages = all.sort((a, b) => a.order - b.order);
+  } catch (e) { console.warn('restore', e); }
+  render();
+}
+
+/* ---------- köməkçilər ---------- */
+function toast(t, ms = 2200) {
+  const el = $('#toast'); el.textContent = t; el.classList.add('on');
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), ms);
+}
+const urlOf = (p) => { if (!urls.has(p.id)) urls.set(p.id, URL.createObjectURL(p.blob)); return urls.get(p.id); };
+const FILTERS = {
+  doc: 'grayscale(1) contrast(1.45) brightness(1.12)',
+  color: 'contrast(1.08) saturate(1.05)',
+  bw: 'grayscale(1) contrast(2.2) brightness(1.2)'
+};
+async function process(bitmap, rotate = 0, flt = null) {
+  let w = bitmap.width, h = bitmap.height;
+  const s = Math.min(1, MAX_SIDE / Math.max(w, h));
+  w = Math.round(w * s); h = Math.round(h * s);
+  const c = document.createElement('canvas');
+  const swap = rotate % 180 !== 0;
+  c.width = swap ? h : w; c.height = swap ? w : h;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  if (flt) x.filter = FILTERS[flt];
+  x.translate(c.width / 2, c.height / 2);
+  x.rotate(rotate * Math.PI / 180);
+  x.drawImage(bitmap, -w / 2, -h / 2, w, h);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', JPEG_Q));
+  return { blob, w: c.width, h: c.height };
+}
+async function addBlob(src) {
+  const bmp = await createImageBitmap(src);
+  const r = await process(bmp, 0, filter);
+  bmp.close && bmp.close();
+  pages.push({ id: Date.now() + Math.random(), ...r });
+  await persist();
+  render();
+}
+
+/* ---------- kamera ---------- */
+async function startCam() {
+  stopCam();
+  if (!navigator.mediaDevices?.getUserMedia) return noCam('Bu brauzer kameranı dəstəkləmir (HTTPS lazımdır).');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } }
+    });
+    $('#cam').srcObject = stream;
+    track = stream.getVideoTracks()[0];
+    $('#msg').style.display = 'none';
+    try {
+      const caps = track.getCapabilities?.() || {};
+      if (caps.focusMode?.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+      $('#torch').style.display = caps.torch ? 'grid' : 'none';
+    } catch {}
+  } catch (e) {
+    noCam('Kameraya icazə verilmədi. Brauzer ayarlarından kameranı aç, ya da aşağıdakı düymə ilə telefonun kamerasından istifadə et.');
+  }
+}
+function stopCam() { stream?.getTracks().forEach((t) => t.stop()); stream = track = null; torchOn = false; $('#torch').classList.remove('sel'); }
+function noCam(t) {
+  const m = $('#msg');
+  m.innerHTML = `<div>${t}</div><button class="btn" id="nc">Telefonun kamerası ilə çək</button>`;
+  m.style.display = 'block';
+  $('#nc').onclick = () => $('#fileCam').click();
+}
+document.addEventListener('visibilitychange', () => { document.hidden ? stopCam() : (!$('#mgr').classList.contains('on') || true) && startCam(); });
+
+async function shoot() {
+  if (busy || !track) return;
+  busy = true; $('#shutter').disabled = true;
+  try {
+    navigator.vibrate?.(25);
+    const f = $('#flash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 80);
+    let src = null;
+    if (window.ImageCapture) {
+      try { src = await new ImageCapture(track).takePhoto(); } catch {}
+    }
+    if (!src) { // ehtiyat: videodan kadr
+      const v = $('#cam'), c = document.createElement('canvas');
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext('2d').drawImage(v, 0, 0);
+      src = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+    }
+    await addBlob(src);
+  } catch (e) { console.error(e); toast('Xəta: şəkil çəkilmədi'); }
+  busy = false; $('#shutter').disabled = false;
+}
+
+/* ---------- interfeys ---------- */
+function render() {
+  const n = pages.length, t = $('#thumb');
+  if (n) {
+    t.className = 'thumb'; t.style.backgroundImage = `url(${urlOf(pages[n - 1])})`;
+    t.innerHTML = `<span class="n">${n}</span>`;
+  } else { t.className = 'thumb empty'; t.style.backgroundImage = ''; t.textContent = '0'; }
+  $('#pdf').disabled = !n;
+  $('#mt').textContent = `${n} səhifə`;
+  if ($('#mgr').classList.contains('on')) renderGrid();
+}
+function renderGrid() {
+  const g = $('#grid'); g.innerHTML = '';
+  pages.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'card';
+    d.innerHTML = `<div class="im" style="background-image:url(${urlOf(p)})"></div>
+      <div class="bar"><button data-a="l">&#9664;</button><button data-a="rot">&#8635;</button><span>${i + 1}</span><button data-a="del">&#128465;</button><button data-a="r">&#9654;</button></div>`;
+    d.querySelector('.im').onclick = () => { $('#big div').style.backgroundImage = `url(${urlOf(p)})`; $('#big').classList.add('on'); };
+    d.querySelector('.bar').onclick = async (e) => {
+      const a = e.target.closest('button')?.dataset.a; if (!a) return;
+      if (a === 'del') { pages.splice(i, 1); urls.delete(p.id); }
+      else if (a === 'l' && i > 0) [pages[i - 1], pages[i]] = [pages[i], pages[i - 1]];
+      else if (a === 'r' && i < pages.length - 1) [pages[i + 1], pages[i]] = [pages[i], pages[i + 1]];
+      else if (a === 'rot') {
+        const bmp = await createImageBitmap(p.blob), r = await process(bmp, 90);
+        Object.assign(p, r); urls.delete(p.id);
+      }
+      await persist(); render();
+    };
+    g.appendChild(d);
+  });
+  if (!pages.length) g.innerHTML = '<p style="grid-column:1/-1;text-align:center;color:#888;margin-top:60px">Səhifə yoxdur</p>';
+}
+async function makePdf() {
+  const list = [];
+  for (const p of pages) list.push({ jpeg: new Uint8Array(await p.blob.arrayBuffer()), w: p.w, h: p.h });
+  const d = new Date(), z = (x) => String(x).padStart(2, '0');
+  const name = `Skan_${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}-${z(d.getMinutes())}.pdf`;
+  return new File(buildPdf(list), name, { type: 'application/pdf' });
+}
+async function download() {
+  if (!pages.length) return;
+  toast('PDF hazırlanır…', 5000);
+  const f = await makePdf();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  toast(`${f.name} yükləndi (${(f.size / 1048576).toFixed(1)} MB)`, 3500);
+}
+async function share() {
+  if (!pages.length) return;
+  const f = await makePdf();
+  if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f], title: f.name }); } catch {} }
+  else { toast('Paylaşma dəstəklənmir, yüklənir…'); download(); }
+}
+
+/* ---------- hadisələr ---------- */
+$('#shutter').onclick = shoot;
+$('#pdf').onclick = download;
+$('#dl').onclick = download;
+$('#share').onclick = share;
+$('#thumb').onclick = () => { if (!pages.length) return; $('#mgr').classList.add('on'); renderGrid(); };
+$('#back').onclick = () => $('#mgr').classList.remove('on');
+$('#big').onclick = () => $('#big').classList.remove('on');
+$('#clear').onclick = async () => {
+  if (!confirm('Bütün səhifələr silinsin?')) return;
+  pages = []; urls.clear(); await persist(); $('#mgr').classList.remove('on'); render();
+};
+$('#gal').onclick = () => $('#file').click();
+for (const id of ['#file', '#fileCam']) $(id).onchange = async (e) => {
+  for (const f of e.target.files) { try { await addBlob(f); } catch { toast('Şəkil oxunmadı'); } }
+  e.target.value = '';
+};
+$('#chips').onclick = (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  filter = b.dataset.f; localStorage.setItem('filter', filter); markChip();
+};
+function markChip() { document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('sel', c.dataset.f === filter)); }
+$('#torch').onclick = async () => {
+  try { torchOn = !torchOn; await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $('#torch').classList.toggle('sel', torchOn); } catch {}
+};
+// səs düymələri ilə də çəkmək olar
+document.addEventListener('keydown', (e) => { if (['AudioVolumeUp', 'AudioVolumeDown', ' '].includes(e.key) && !$('#mgr').classList.contains('on')) { e.preventDefault(); shoot(); } });
+
+markChip(); restore(); startCam();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>

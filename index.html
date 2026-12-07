@@ -31,6 +31,7 @@
   #hint{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 66px);transform:translateX(-50%);background:#000a;padding:7px 14px;border-radius:16px;font-size:14px;white-space:nowrap;display:none}
   #hint.on{display:block}
   #hint.go{background:#1fb26bdd}
+  #dbg{position:fixed;left:12px;bottom:calc(env(safe-area-inset-bottom) + 104px);font:11px monospace;color:#fff8}
   .pdfbtn{width:62px;height:62px;border-radius:50%;border:0;background:#1fb26b;color:#fff;font-weight:700;font-size:14px;padding:0}
   .pdfbtn:disabled{background:#333;color:#777}
   #msg{position:fixed;left:16px;right:16px;top:50%;transform:translateY(-50%);text-align:center;display:none;background:#000b;padding:20px;border-radius:16px;line-height:1.5}
@@ -69,6 +70,7 @@
   </div>
   <div style="display:flex;gap:8px">
     <button class="ibtn" id="torch" style="display:none" title="Fənər">&#9889;</button>
+    <button class="ibtn" id="camsw" title="Kameranı dəyiş">&#128247;</button>
     <button class="ibtn txt" id="auto" title="Avtomatik çəkiliş">AVTO</button>
     <button class="ibtn" id="gal" title="Qalereyadan əlavə et">&#128444;</button>
   </div>
@@ -77,6 +79,7 @@
 <div id="msg"></div>
 <div id="toast"></div>
 <div id="hint"></div>
+<div id="dbg"></div>
 
 <div class="bottom">
   <button class="thumb empty" id="thumb">0</button>
@@ -180,14 +183,43 @@ async function addBlob(src, blur = false) {
 }
 
 /* ---------- kamera ---------- */
+async function backCams() {
+  try {
+    const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const backs = all.filter((d) => /back|rear|arxa|environment/i.test(d.label));
+    return backs.length ? backs : all;
+  } catch { return []; }
+}
+async function switchCam() {
+  const list = await backCams(); if (list.length < 2) return toast('Başqa kamera tapılmadı');
+  const cur = track?.getSettings().deviceId;
+  const i = list.findIndex((d) => d.deviceId === cur);
+  const next = list[(i + 1) % list.length];
+  localStorage.setItem('camId', next.deviceId);
+  await startCam();
+  toast(`Kamera ${(i + 1) % list.length + 1}/${list.length}: ${next.label || ''}`, 2500);
+}
 async function startCam() {
   stopCam();
   if (!navigator.mediaDevices?.getUserMedia) return noCam('Bu brauzer kameranı dəstəkləmir (HTTPS lazımdır).');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 }, frameRate: { ideal: 30 } }
-    });
+    const base = { width: { ideal: 4032 }, height: { ideal: 3024 }, frameRate: { ideal: 30 } };
+    const want = localStorage.getItem('camId');
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+        video: want ? { ...base, deviceId: { exact: want } } : { ...base, facingMode: { ideal: 'environment' } } });
+    } catch {
+      localStorage.removeItem('camId');
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...base, facingMode: { ideal: 'environment' } } });
+    }
+    // ilk dəfə: əsas arxa kameranı (Android-də "camera2 0") seç
+    if (!want) {
+      const backs = await backCams();
+      const main = backs.find((d) => /camera2 0/.test(d.label)) || backs[0];
+      const cur = stream.getVideoTracks()[0].getSettings().deviceId;
+      if (main && main.deviceId !== cur) { localStorage.setItem('camId', main.deviceId); return startCam(); }
+      if (cur) localStorage.setItem('camId', cur);
+    }
     $('#cam').srcObject = stream;
     track = stream.getVideoTracks()[0];
     $('#msg').style.display = 'none';
@@ -370,6 +402,7 @@ $('#clear').onclick = async () => {
   if (!confirm('Bütün səhifələr silinsin?')) return;
   pages = []; urls.clear(); await persist(); $('#mgr').classList.remove('on'); render();
 };
+$('#camsw').onclick = switchCam;
 $('#gal').onclick = () => $('#file').click();
 for (const id of ['#file', '#fileCam']) $(id).onchange = async (e) => {
   for (const f of e.target.files) { try { await addBlob(f); } catch { toast('Şəkil oxunmadı'); } }
@@ -388,23 +421,38 @@ document.addEventListener('keydown', (e) => { if (['AudioVolumeUp', 'AudioVolume
 
 /* ---------- AVTO çəkiliş: sabit + kəskin olanda özü çəkir ---------- */
 let autoOn = localStorage.getItem('auto') !== '0';
-const AW = 160;                       // analiz üçün kiçik kadr eni
-const STILL_T = 2.2, MOVE_T = 9, CHANGE_T = 9, STILL_NEED = 7, MIN_DETAIL = 12;
+const MW = 320, AW = 80;              // orta (detal) və kiçik (hərəkət) kadrlar
+// Hədlər real telefon kamerası üçün: səs-küyə və yüngül titrəməyə dözümlü
+const STILL_T = 4.5, MOVE_T = 12, CHANGE_T = 7, STILL_NEED = 6, MIN_DETAIL = 3;
 let prevF = null, lastShotF = null, armed = true, stillCnt = 0, sawMove = false;
-const ac = document.createElement('canvas');
-const actx = ac.getContext('2d', { willReadFrequently: true });
+const mc = document.createElement('canvas'), mctx = mc.getContext('2d', { willReadFrequently: true });
+const ac = document.createElement('canvas'), actx = ac.getContext('2d', { willReadFrequently: true });
+function gray(ctx, w, h) {
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 151 + d[i * 4 + 2] * 28) >> 8;
+  return g;
+}
 function frameGray() {
   const v = $('#cam'); if (!v.videoWidth) return null;
-  const h = Math.round(v.videoHeight * AW / v.videoWidth);
+  const mh = Math.round(v.videoHeight * MW / v.videoWidth), h = Math.round(mh * AW / MW);
+  if (mc.width !== MW || mc.height !== mh) { mc.width = MW; mc.height = mh; }
   if (ac.width !== AW || ac.height !== h) { ac.width = AW; ac.height = h; }
-  actx.drawImage(v, 0, 0, AW, h);
-  const d = actx.getImageData(0, 0, AW, h).data, g = new Uint8Array(AW * h);
-  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 151 + d[i * 4 + 2] * 28) >> 8;
-  return { g, w: AW, h };
+  mctx.imageSmoothingQuality = 'high'; actx.imageSmoothingQuality = 'high';
+  mctx.drawImage(v, 0, 0, MW, mh);           // 2 addımda kiçilt: mətn titrəşməsin
+  actx.drawImage(mc, 0, 0, AW, h);
+  const g = gray(actx, AW, h);
+  let mean = 0; for (const x of g) mean += x; mean /= g.length;
+  return { g, w: AW, h, mean, mid: { g: gray(mctx, MW, mh), w: MW, h: mh } };
 }
-const diff = (a, b) => { if (!a || !b || a.g.length !== b.g.length) return 255; let s = 0; for (let i = 0; i < a.g.length; i++) s += Math.abs(a.g[i] - b.g[i]); return s / a.g.length; };
-function detail(f) { // kiçik kadrda kənar enerjisi: boş masa / qaranlıq olanda çəkmə
-  let s = 0, n = 0; const { g, w, h } = f;
+// kiçik kadrlar arasında fərq (parlaqlıq dəyişməsini çıxır)
+const diff = (a, b) => {
+  if (!a || !b || a.g.length !== b.g.length) return 255;
+  const off = a.mean - b.mean; let s = 0;
+  for (let i = 0; i < a.g.length; i++) s += Math.abs(a.g[i] - b.g[i] - off);
+  return s / a.g.length;
+};
+function detail(f) { // orta kadrda kənar enerjisi: boş masa / qaranlıq olanda çəkmə
+  let s = 0, n = 0; const { g, w, h } = f.mid;
   for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) { const i = y * w + x; s += Math.abs(4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]); n++; }
   return s / n;
 }
@@ -425,14 +473,17 @@ async function autoTick() {
     if (!autoOn || busy || !track || document.hidden || $('#mgr').classList.contains('on') || $('#big').classList.contains('on')) return;
     const f = frameGray(); if (!f) return;
     const motion = diff(f, prevF); prevF = f;
+    const det = detail(f);
+    $('#dbg').textContent = `h ${motion.toFixed(1)} · d ${det.toFixed(1)}`;
     if (motion > MOVE_T) sawMove = true;
     // əvvəlki çəkilişdən sonra səhifə dəyişməyibsə gözlə
     if (!armed) {
       if (sawMove && diff(f, lastShotF) > CHANGE_T) { armed = true; stillCnt = 0; }
       else { hint('Növbəti səhifəni qoy'); setProgress(0); return; }
     }
-    if (detail(f) < MIN_DETAIL) { stillCnt = 0; setProgress(0); hint('Sənədi kameraya tut'); return; }
-    if (motion < STILL_T) stillCnt++; else stillCnt = 0;
+    if (det < MIN_DETAIL || f.mean < 35) { stillCnt = 0; setProgress(0); hint('Sənədi kameraya tut'); return; }
+    if (motion < STILL_T) stillCnt++;
+    else if (motion > STILL_T * 2) stillCnt = 0;   // arada qalan kiçik titrəmə sayğacı sıfırlamır
     setProgress(Math.min(1, stillCnt / STILL_NEED));
     if (stillCnt < STILL_NEED) { hint(stillCnt ? 'Sabit saxla…' : 'Tərpənmə'); return; }
     hint('Çəkilir', true);

@@ -11,6 +11,7 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
   #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#111}
+  #ov{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
   #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
   #flash.on{opacity:.8;transition:none}
   .top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;display:flex;gap:8px;align-items:center;justify-content:space-between;background:linear-gradient(#000a,#0000)}
@@ -60,6 +61,7 @@
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
+<canvas id="ov"></canvas>
 <div id="flash"></div>
 
 <div class="top">
@@ -456,13 +458,78 @@ function detail(f) { // orta kadrda kənar enerjisi: boş masa / qaranlıq oland
   for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) { const i = y * w + x; s += Math.abs(4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]); n++; }
   return s / n;
 }
+/* Sənəd axtarışı: açıq rəngli, fonda seçilən, kadrın ≥20%-ni tutan, düzbucaqlıya yaxın ləkə + içində yazı */
+function findDoc(f) {
+  const { g, w, h } = f, N = g.length;
+  // Otsu həddi
+  const hist = new Array(256).fill(0); for (const x of g) hist[x]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sB = 0, wB = 0, best = 0, thr = 128;
+  for (let i = 0; i < 256; i++) {
+    wB += hist[i]; if (!wB) continue; const wF = N - wB; if (!wF) break;
+    sB += i * hist[i]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) ** 2;
+    if (v > best) { best = v; thr = i; }
+  }
+  // vərəq olduqca açıq olmalıdır
+  const t = Math.max(thr, 95);
+  const mask = new Uint8Array(N); for (let i = 0; i < N; i++) mask[i] = g[i] > t ? 1 : 0;
+  // vərəqin içindəki yazını "dəlik" saymamaq üçün maskanı 1 piksel genişlət
+  const m2 = mask.slice();
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (!mask[i] && (mask[i - 1] + mask[i + 1] + mask[i - w] + mask[i + w]) >= 2) m2[i] = 1; }
+  // ən böyük bağlı ləkə
+  const lab = new Int32Array(N), stack = new Int32Array(N);
+  let bestN = 0, bb = null, id = 0;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (!m2[s0] || lab[s0]) continue;
+    id++; let sp = 0, n = 0, x0 = w, y0 = h, x1 = 0, y1 = 0, bright = 0;
+    stack[sp++] = s0; lab[s0] = id;
+    while (sp) {
+      const i = stack[--sp], x = i % w, y = (i / w) | 0; n++; bright += g[i];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && m2[i - 1] && !lab[i - 1]) { lab[i - 1] = id; stack[sp++] = i - 1; }
+      if (x < w - 1 && m2[i + 1] && !lab[i + 1]) { lab[i + 1] = id; stack[sp++] = i + 1; }
+      if (y > 0 && m2[i - w] && !lab[i - w]) { lab[i - w] = id; stack[sp++] = i - w; }
+      if (y < h - 1 && m2[i + w] && !lab[i + w]) { lab[i + w] = id; stack[sp++] = i + w; }
+    }
+    if (n > bestN) { bestN = n; bb = { x0, y0, x1, y1, id, bright: bright / n }; }
+  }
+  if (!bb) return null;
+  const frac = bestN / N, bw = bb.x1 - bb.x0 + 1, bh = bb.y1 - bb.y0 + 1, fill = bestN / (bw * bh);
+  // fonun parlaqlığı (ləkədən kənar)
+  let bg = 0, bgN = 0; for (let i = 0; i < N; i++) if (lab[i] !== bb.id) { bg += g[i]; bgN++; }
+  bg = bgN ? bg / bgN : 0;
+  const contrast = bb.bright - bg;
+  // vərəqin içində yazı var? (orta kadrda kənar enerjisi, kənarlardan bir az içəri)
+  const k = f.mid.w / w, M = f.mid, pad = 2;
+  const X0 = Math.round((bb.x0 + pad) * k), X1 = Math.round((bb.x1 - pad) * k), Y0 = Math.round((bb.y0 + pad) * k), Y1 = Math.round((bb.y1 - pad) * k);
+  let e = 0, en = 0;
+  for (let y = Math.max(1, Y0); y < Math.min(M.h - 1, Y1); y += 2) for (let x = Math.max(1, X0); x < Math.min(M.w - 1, X1); x += 2) {
+    const i = y * M.w + x; e += Math.abs(4 * M.g[i] - M.g[i - 1] - M.g[i + 1] - M.g[i - M.w] - M.g[i + M.w]); en++;
+  }
+  const text = en ? e / en : 0;
+  const full = frac > 0.8;                     // vərəq bütün kadrı tutur, fon görünmür
+  const ok = frac >= 0.2 && fill >= 0.6 && bw >= w * 0.3 && bh >= h * 0.3 &&
+             (contrast >= 30 || full) && bb.bright >= 120 && text >= (full ? 10 : 9);
+  return { ok, frac, fill, contrast, text, box: bb };
+}
+const ov = $('#ov'), ovx = ov.getContext('2d');
+function drawBox(f, d) {
+  const W = innerWidth, H = innerHeight;
+  if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
+  ovx.clearRect(0, 0, W, H);
+  if (!d || !d.ok) return;
+  const v = $('#cam'), sc = Math.max(W / v.videoWidth, H / v.videoHeight);
+  const ox = (W - v.videoWidth * sc) / 2, oy = (H - v.videoHeight * sc) / 2, k = v.videoWidth / f.w * sc;
+  ovx.strokeStyle = '#1fb26b'; ovx.lineWidth = 4; ovx.setLineDash([]);
+  ovx.strokeRect(ox + d.box.x0 * k, oy + d.box.y0 * k, (d.box.x1 - d.box.x0 + 1) * k, (d.box.y1 - d.box.y0 + 1) * k);
+}
 function hint(t, go) { const el = $('#hint'); el.textContent = t || ''; el.classList.toggle('on', !!t); el.classList.toggle('go', !!go); }
 function setProgress(p) { $('#shutter').style.setProperty('--p', Math.round(p * 100)); }
 function markAuto() {
   $('#auto').classList.toggle('sel', autoOn);
   $('#shutter').classList.toggle('auto', autoOn);
   setProgress(0); stillCnt = 0; prevF = null;
-  if (!autoOn) hint('');
+  if (!autoOn) { hint(''); ovx.clearRect(0, 0, ov.width, ov.height); }
 }
 $('#auto').onclick = () => {
   autoOn = !autoOn; localStorage.setItem('auto', autoOn ? '1' : '0'); markAuto();
@@ -473,15 +540,16 @@ async function autoTick() {
     if (!autoOn || busy || !track || document.hidden || $('#mgr').classList.contains('on') || $('#big').classList.contains('on')) return;
     const f = frameGray(); if (!f) return;
     const motion = diff(f, prevF); prevF = f;
-    const det = detail(f);
-    $('#dbg').textContent = `h ${motion.toFixed(1)} · d ${det.toFixed(1)}`;
+    const doc = findDoc(f);
+    drawBox(f, doc);
+    $('#dbg').textContent = `h ${motion.toFixed(1)} · s ${doc ? Math.round(doc.frac * 100) : 0}% · y ${doc ? doc.text.toFixed(1) : 0} · k ${doc ? Math.round(doc.contrast) : 0}`;
     if (motion > MOVE_T) sawMove = true;
     // əvvəlki çəkilişdən sonra səhifə dəyişməyibsə gözlə
     if (!armed) {
       if (sawMove && diff(f, lastShotF) > CHANGE_T) { armed = true; stillCnt = 0; }
       else { hint('Növbəti səhifəni qoy'); setProgress(0); return; }
     }
-    if (det < MIN_DETAIL || f.mean < 35) { stillCnt = 0; setProgress(0); hint('Sənədi kameraya tut'); return; }
+    if (!doc || !doc.ok) { stillCnt = 0; setProgress(0); hint('Sənəd axtarılır…'); return; }
     if (motion < STILL_T) stillCnt++;
     else if (motion > STILL_T * 2) stillCnt = 0;   // arada qalan kiçik titrəmə sayğacı sıfırlamır
     setProgress(Math.min(1, stillCnt / STILL_NEED));

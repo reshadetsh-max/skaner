@@ -163,11 +163,11 @@ async function process(bitmap, rotate = 0, flt = null) {
   const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', JPEG_Q));
   return { blob, w: c.width, h: c.height };
 }
-async function addBlob(src) {
+async function addBlob(src, blur = false) {
   const bmp = await createImageBitmap(src);
   const r = await process(bmp, 0, filter);
   bmp.close && bmp.close();
-  pages.push({ id: Date.now() + Math.random(), ...r });
+  pages.push({ id: Date.now() + Math.random(), blur, ...r });
   await persist();
   render();
 }
@@ -179,7 +179,7 @@ async function startCam() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 }, frameRate: { ideal: 30 } }
     });
     $('#cam').srcObject = stream;
     track = stream.getVideoTracks()[0];
@@ -189,6 +189,7 @@ async function startCam() {
       if (caps.focusMode?.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
       $('#torch').style.display = caps.torch ? 'grid' : 'none';
     } catch {}
+    setupCapture();
   } catch (e) {
     noCam('Kameraya icazə verilmədi. Brauzer ayarlarından kameranı aç, ya da aşağıdakı düymə ilə telefonun kamerasından istifadə et.');
   }
@@ -202,26 +203,88 @@ function noCam(t) {
 }
 document.addEventListener('visibilitychange', () => { document.hidden ? stopCam() : (!$('#mgr').classList.contains('on') || true) && startCam(); });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ic = null, photoSettings = {};
+async function setupCapture() {
+  ic = null; photoSettings = {};
+  if (!window.ImageCapture || !track) return;
+  try {
+    ic = new ImageCapture(track);
+    const cap = await ic.getPhotoCapabilities();
+    if (cap.imageWidth?.max) photoSettings.imageWidth = cap.imageWidth.max;
+    if (cap.imageHeight?.max) photoSettings.imageHeight = cap.imageHeight.max;
+    if (cap.fillLightMode?.includes('off')) photoSettings.fillLightMode = 'off';
+  } catch {}
+}
+async function focusNow(pt) {
+  try {
+    const caps = track.getCapabilities?.() || {};
+    const adv = {};
+    if (caps.focusMode?.includes('single-shot')) adv.focusMode = 'single-shot';
+    else if (caps.focusMode?.includes('continuous')) adv.focusMode = 'continuous';
+    if (pt && caps.pointsOfInterest) adv.pointsOfInterest = [pt];
+    if (Object.keys(adv).length) { await track.applyConstraints({ advanced: [adv] }); await sleep(550); }
+  } catch {}
+}
+async function backToContinuous() {
+  try { if (track.getCapabilities?.().focusMode?.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+}
+async function grab() {
+  if (ic) { try { return await ic.takePhoto(photoSettings); } catch { try { return await ic.takePhoto(); } catch {} } }
+  const v = $('#cam'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+}
+// Kəskinlik ölçüsü: Laplace variansı (yüksək = kəskin)
+async function sharpness(blob) {
+  const bmp = await createImageBitmap(blob);
+  const w = 700, h = Math.max(1, Math.round(bmp.height * w / bmp.width));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bmp, 0, 0, w, h); bmp.close && bmp.close();
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) for (let xx = 1; xx < w - 1; xx++) {
+    const i = y * w + xx, l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w];
+    sum += l; sq += l * l; n++;
+  }
+  const m = sum / n; return sq / n - m * m;
+}
+const SHARP_OK = 80, SHARP_BAD = 40;
 async function shoot() {
   if (busy || !track) return;
   busy = true; $('#shutter').disabled = true;
   try {
     navigator.vibrate?.(25);
-    const f = $('#flash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 80);
-    let src = null;
-    if (window.ImageCapture) {
-      try { src = await new ImageCapture(track).takePhoto(); } catch {}
+    toast('Tərpənmə, çəkilir…', 4000);
+    await sleep(300);              // düyməyə toxunmanın titrəməsi sönsün
+    await focusNow();
+    let best = null, bestScore = -1;
+    for (let i = 0; i < 3; i++) {  // 3 kadra qədər, kəskin olan dayandırır
+      const f = $('#flash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 80);
+      const src = await grab();
+      if (!src) continue;
+      const sc = await sharpness(src);
+      if (sc > bestScore) { best = src; bestScore = sc; }
+      if (sc >= SHARP_OK) break;
+      await sleep(250);
     }
-    if (!src) { // ehtiyat: videodan kadr
-      const v = $('#cam'), c = document.createElement('canvas');
-      c.width = v.videoWidth; c.height = v.videoHeight;
-      c.getContext('2d').drawImage(v, 0, 0);
-      src = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
-    }
-    await addBlob(src);
+    if (!best) throw new Error('no frame');
+    await addBlob(best, bestScore < SHARP_BAD);
+    if (bestScore < SHARP_BAD) toast('Bulanıq ola bilər, telefonu sabit tut və təkrar çək', 3500);
+    else toast('Əlavə olundu', 1200);
+    backToContinuous();
   } catch (e) { console.error(e); toast('Xəta: şəkil çəkilmədi'); }
   busy = false; $('#shutter').disabled = false;
 }
+$('#cam').addEventListener('click', (e) => {   // toxunuşla fokus
+  if (!track || busy) return;
+  const r = e.target.getBoundingClientRect();
+  focusNow({ x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }).then(backToContinuous);
+  toast('Fokus', 700);
+});
 
 /* ---------- interfeys ---------- */
 function render() {
@@ -239,7 +302,7 @@ function renderGrid() {
   pages.forEach((p, i) => {
     const d = document.createElement('div'); d.className = 'card';
     d.innerHTML = `<div class="im" style="background-image:url(${urlOf(p)})"></div>
-      <div class="bar"><button data-a="l">&#9664;</button><button data-a="rot">&#8635;</button><span>${i + 1}</span><button data-a="del">&#128465;</button><button data-a="r">&#9654;</button></div>`;
+      <div class="bar"><button data-a="l">&#9664;</button><button data-a="rot">&#8635;</button><span>${i + 1}${p.blur ? ' <b style="color:#ff6b5b">bulanıq?</b>' : ''}</span><button data-a="del">&#128465;</button><button data-a="r">&#9654;</button></div>`;
     d.querySelector('.im').onclick = () => { $('#big div').style.backgroundImage = `url(${urlOf(p)})`; $('#big').classList.add('on'); };
     d.querySelector('.bar').onclick = async (e) => {
       const a = e.target.closest('button')?.dataset.a; if (!a) return;
